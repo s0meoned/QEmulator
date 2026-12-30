@@ -4,6 +4,7 @@ package app.qemulator
 import android.content.*
 import android.net.Uri
 import android.os.*
+import java.lang.Process
 import android.provider.OpenableColumns
 import androidx.activity.*
 import androidx.activity.compose.*
