@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.22.1)
+project(qemulator C)
+set(SDL_STATIC OFF CACHE BOOL "" FORCE)
+set(SDL_TEST OFF CACHE BOOL "" FORCE)
+add_subdirectory(SDL2 sdl)
+add_library(main SHARED main.c)
+target_link_libraries(main SDL2)

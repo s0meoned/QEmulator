@@ -11,6 +11,11 @@ jobs:
         with: { gradle-version: '8.11.1' }
       - run: sudo apt-get update && sudo apt-get install -y patchelf
       - run: python3 fetch_engine.py
+      - name: Ambil SDL2
+        run: |
+          curl -fsSL https://github.com/libsdl-org/SDL/releases/download/release-2.30.11/SDL2-2.30.11.tar.gz | tar xz
+          mv SDL2-2.30.11 cpp/SDL2
+          cp -r cpp/SDL2/android-project/app/src/main/java/org src/main/java/
       - run: gradle assembleDebug
       - uses: actions/upload-artifact@v4
         with: { name: QEmulator-apk, path: build/outputs/apk/debug/*.apk }

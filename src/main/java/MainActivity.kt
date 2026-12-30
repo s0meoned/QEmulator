@@ -109,7 +109,7 @@ fun App() {
     }
     fun start() {
         if (busy || process?.isAlive == true) return
-        if (vm["display"] == "SDL") { status = ctx.getString(R.string.no_sdl); return }
+        if (vm["display"] == "SDL") { ctx.startActivity(Intent(ctx, SdlTestActivity::class.java)); return }
         val dir = ctx.applicationInfo.nativeLibraryDir
         val bin = File(dir, "libqemu-system-x86_64.so")
         if (!bin.exists()) { status = ctx.getString(R.string.no_engine); return }
