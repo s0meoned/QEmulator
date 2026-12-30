@@ -28,6 +28,13 @@ val defaults = mapOf(
     "boot" to "c", "hda" to "", "hdb" to "", "cdrom" to "", "fda" to "", "extra" to ""
 )
 
+fun copyAssets(ctx: Context, path: String) {
+    val kids = ctx.assets.list(path).orEmpty()
+    val out = File(ctx.filesDir, path)
+    if (kids.isEmpty()) ctx.assets.open(path).use { i -> out.outputStream().use { i.copyTo(it) } }
+    else { out.mkdirs(); kids.forEach { copyAssets(ctx, "$path/$it") } }
+}
+
 fun args(v: Map<String, String>): List<String> {
     fun g(k: String) = v[k].orEmpty()
     val a = mutableListOf("-M", g("machine"), "-cpu", g("cpu"), "-smp", g("cores"),
@@ -94,11 +101,17 @@ fun App() {
         val bin = File(dir, "libqemu-system-${vm["arch"]}.so")
         if (!bin.exists()) { status = "Engine QEMU belum dimasukkan ke APK"; return }
         runCatching {
-            val pb = ProcessBuilder(listOf(bin.path) + args(vm))
+            copyAssets(ctx, "pc-bios")
+            val pb = ProcessBuilder(listOf(bin.path, "-L", File(ctx.filesDir, "pc-bios").path) + args(vm))
                 .redirectErrorStream(true).redirectOutput(File(ctx.filesDir, "qemu.log"))
             pb.environment()["LD_LIBRARY_PATH"] = dir
             process = pb.start()
-            status = "Jalan, VNC di 127.0.0.1:5900"
+            status = "Menjalankan..."
+            val p = process!!
+            Handler(Looper.getMainLooper()).postDelayed({
+                status = if (p.isAlive) "Jalan, VNC di 127.0.0.1:5900"
+                else "QEMU berhenti: " + File(ctx.filesDir, "qemu.log").readText().takeLast(600)
+            }, 2000)
         }.onFailure { status = "Gagal: ${it.message}" }
     }
 
