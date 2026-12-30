@@ -1,0 +1,33 @@
+<resources>
+    <string name="name">Nama</string>
+    <string name="new_vm">VM Baru</string>
+    <string name="display">Mode tampilan</string>
+    <string name="system">Sistem</string>
+    <string name="hardware">Perangkat keras</string>
+    <string name="storage">Penyimpanan</string>
+    <string name="advanced">Lanjutan</string>
+    <string name="arch">Arsitektur</string>
+    <string name="machine">Mesin</string>
+    <string name="cores">Core</string>
+    <string name="sound">Suara</string>
+    <string name="net">Jaringan</string>
+    <string name="boot">Boot dari</string>
+    <string name="hda">Hard disk A</string>
+    <string name="hdb">Hard disk B</string>
+    <string name="fda">Floppy</string>
+    <string name="extra">Parameter tambahan</string>
+    <string name="pick">Pilih</string>
+    <string name="eject">Lepas</string>
+    <string name="empty">Kosong</string>
+    <string name="open_vnc">Buka VNC</string>
+    <string name="copying">Menyalin file, tunggu sebentar…</string>
+    <string name="copied">File masuk: %s</string>
+    <string name="failed">Gagal: %s</string>
+    <string name="starting">Menjalankan…</string>
+    <string name="running">Jalan, VNC di 127.0.0.1:5900</string>
+    <string name="exited">QEMU berhenti: %s</string>
+    <string name="stopped">Berhenti</string>
+    <string name="no_engine">Engine QEMU tidak ada</string>
+    <string name="no_sdl">SDL belum tersedia, pilih VNC</string>
+    <string name="no_vnc">Install aplikasi VNC viewer dulu</string>
+</resources>

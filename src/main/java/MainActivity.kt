@@ -22,8 +22,15 @@ import java.io.File
 import org.json.JSONObject
 import kotlin.concurrent.thread
 
+import androidx.compose.animation.*
+import androidx.compose.foundation.basicMarquee
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.res.stringResource
+import kotlin.math.roundToInt
+
 val defaults = mapOf(
-    "name" to "VM Baru", "arch" to "x86_64", "machine" to "pc", "cpu" to "qemu64",
+    "name" to "", "display" to "VNC", "arch" to "x86_64", "machine" to "pc", "cpu" to "qemu64",
     "cores" to "2", "ram" to "1024", "vga" to "std", "sound" to "none", "net" to "user",
     "boot" to "c", "hda" to "", "hdb" to "", "cdrom" to "", "fda" to "", "extra" to ""
 )
@@ -72,12 +79,15 @@ fun App() {
         vm = vm + (k to v)
         prefs.edit().putString("cfg", JSONObject(vm).toString()).apply()
     }
-    var status by remember { mutableStateOf("Siap") }
+    var status by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
     var process by remember { mutableStateOf<Process?>(null) }
     var target by remember { mutableStateOf("hda") }
+    val main = remember { Handler(Looper.getMainLooper()) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
-            status = "Menyalin file..."
+            busy = true
+            status = ctx.getString(R.string.copying)
             val key = target
             thread {
                 val result = runCatching {
@@ -87,83 +97,129 @@ fun App() {
                     }
                     val out = File(ctx.filesDir, name)
                     ctx.contentResolver.openInputStream(uri)!!.use { i -> out.outputStream().use { i.copyTo(it) } }
-                    out.absolutePath
+                    out
                 }
-                Handler(Looper.getMainLooper()).post {
-                    result.onSuccess { set(key, it); status = "File masuk" }
-                        .onFailure { status = "Gagal: ${it.message}" }
+                main.post {
+                    busy = false
+                    result.onSuccess { set(key, it.absolutePath); status = ctx.getString(R.string.copied, it.name) }
+                        .onFailure { status = ctx.getString(R.string.failed, it.message) }
                 }
             }
         }
     }
     fun start() {
+        if (busy || process?.isAlive == true) return
+        if (vm["display"] == "SDL") { status = ctx.getString(R.string.no_sdl); return }
         val dir = ctx.applicationInfo.nativeLibraryDir
-        val bin = File(dir, "libqemu-system-${vm["arch"]}.so")
-        if (!bin.exists()) { status = "Engine QEMU belum dimasukkan ke APK"; return }
+        val bin = File(dir, "libqemu-system-x86_64.so")
+        if (!bin.exists()) { status = ctx.getString(R.string.no_engine); return }
         runCatching {
             copyAssets(ctx, "pc-bios")
+            val log = File(ctx.filesDir, "qemu.log")
             val pb = ProcessBuilder(listOf(bin.path, "-L", File(ctx.filesDir, "pc-bios").path) + args(vm))
-                .redirectErrorStream(true).redirectOutput(File(ctx.filesDir, "qemu.log"))
+                .redirectErrorStream(true).redirectOutput(log)
             pb.environment()["LD_LIBRARY_PATH"] = dir
-            process = pb.start()
-            status = "Menjalankan..."
-            val p = process!!
-            Handler(Looper.getMainLooper()).postDelayed({
-                status = if (p.isAlive) "Jalan, VNC di 127.0.0.1:5900"
-                else "QEMU berhenti: " + File(ctx.filesDir, "qemu.log").readText().takeLast(600)
+            val p = pb.start()
+            process = p
+            status = ctx.getString(R.string.starting)
+            main.postDelayed({
+                if (process === p) status = if (p.isAlive) ctx.getString(R.string.running)
+                    else ctx.getString(R.string.exited, log.readText().takeLast(400))
             }, 2000)
-        }.onFailure { status = "Gagal: ${it.message}" }
+        }.onFailure { status = ctx.getString(R.string.failed, it.message) }
+    }
+    fun stop() {
+        process?.destroy()
+        process = null
+        status = ctx.getString(R.string.stopped)
     }
 
-    Scaffold(topBar = { LargeTopAppBar(title = { Text("QEmulator") }) }) { pad ->
-        Column(
-            Modifier.padding(pad).verticalScroll(rememberScrollState()).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Field("Nama", vm["name"]!!) { set("name", it) }
-            Choice("Arsitektur", vm["arch"]!!, "x86_64 i386") { set("arch", it) }
-            Choice("Mesin", vm["machine"]!!, "pc q35 isapc") { set("machine", it) }
-            Choice("CPU", vm["cpu"]!!, "qemu64 qemu32 max Nehalem pentium3 486") { set("cpu", it) }
-            Choice("Core", vm["cores"]!!, "1 2 4 8") { set("cores", it) }
-            Choice("RAM (MB)", vm["ram"]!!, "128 512 1024 2048 4096") { set("ram", it) }
-            Choice("VGA", vm["vga"]!!, "std cirrus vmware virtio") { set("vga", it) }
-            Choice("Suara", vm["sound"]!!, "none AC97 sb16 ES1370") { set("sound", it) }
-            Choice("Jaringan", vm["net"]!!, "user rtl8139 virtio-net-pci none") { set("net", it) }
-            Choice("Boot (c=HDD, d=CD, a=floppy)", vm["boot"]!!, "c d a") { set("boot", it) }
-            for ((k, label) in listOf("hda" to "Hard disk A", "hdb" to "Hard disk B", "cdrom" to "CD-ROM", "fda" to "Floppy")) {
-                OutlinedCard(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(12.dp)) {
-                        Text(label, style = MaterialTheme.typography.titleMedium)
-                        Text(vm[k]!!.substringAfterLast('/').ifEmpty { "Kosong" })
-                        Row {
-                            TextButton({ target = k; picker.launch(arrayOf("*/*")) }) { Text("Pilih") }
-                            TextButton({ set(k, "") }) { Text("Lepas") }
+    val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    Scaffold(
+        modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
+        topBar = {
+            Column {
+                LargeTopAppBar(
+                    title = { Text("QEmulator") },
+                    actions = {
+                        FilledIconButton({ start() }) { Text("\u25B6\uFE0E") }
+                        FilledTonalIconButton({ stop() }) { Text("\u25A0") }
+                    },
+                    scrollBehavior = scroll
+                )
+                AnimatedVisibility(status.isNotEmpty()) {
+                    Surface(color = MaterialTheme.colorScheme.secondaryContainer, modifier = Modifier.fillMaxWidth()) {
+                        Column {
+                            Text(status.replace('\n', ' '), Modifier.padding(16.dp, 8.dp).basicMarquee(iterations = Int.MAX_VALUE), maxLines = 1)
+                            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                         }
                     }
                 }
             }
-            Field("Parameter tambahan", vm["extra"]!!) { set("extra", it) }
-            Text(status, color = MaterialTheme.colorScheme.primary)
-            Button({ if (process?.isAlive != true) start() }, Modifier.fillMaxWidth().height(56.dp)) { Text("Start") }
-            FilledTonalButton({ process?.destroy(); status = "Berhenti" }, Modifier.fillMaxWidth()) { Text("Stop") }
-            OutlinedButton({
+        }
+    ) { pad ->
+        Column(
+            Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Picker(R.string.display, vm["display"]!!, "VNC SDL") { set("display", it) }
+            OutlinedTextField(vm["name"]!!, { set("name", it) }, Modifier.fillMaxWidth(),
+                label = { Text(stringResource(R.string.name)) }, placeholder = { Text(stringResource(R.string.new_vm)) })
+
+            Section(R.string.system)
+            Picker(R.string.arch, "x86_64", "x86_64") { set("arch", it) }
+            Picker(R.string.machine, vm["machine"]!!, "pc q35 isapc") { set("machine", it) }
+            Picker(null, vm["cpu"]!!, "qemu64 qemu32 max Nehalem pentium3 486", "CPU") { set("cpu", it) }
+            Picker(R.string.cores, vm["cores"]!!, "1 2 4 8") { set("cores", it) }
+            val ram = vm["ram"]!!.toIntOrNull() ?: 1024
+            Text("RAM: $ram MB")
+            Slider(ram.toFloat(), { set("ram", ((it / 128).roundToInt() * 128).toString()) }, valueRange = 128f..4096f, steps = 30)
+
+            Section(R.string.hardware)
+            Picker(null, vm["vga"]!!, "std cirrus vmware virtio", "VGA") { set("vga", it) }
+            Picker(R.string.sound, vm["sound"]!!, "none AC97 sb16 ES1370") { set("sound", it) }
+            Picker(R.string.net, vm["net"]!!, "user rtl8139 virtio-net-pci none") { set("net", it) }
+
+            Section(R.string.storage)
+            Picker(R.string.boot, vm["boot"]!!, "c d a") { set("boot", it) }
+            for ((key, label) in listOf("hda" to stringResource(R.string.hda), "hdb" to stringResource(R.string.hdb),
+                    "cdrom" to "CD-ROM", "fda" to stringResource(R.string.fda))) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(label, style = MaterialTheme.typography.titleMedium)
+                        Text(vm[key]!!.substringAfterLast('/').ifEmpty { stringResource(R.string.empty) })
+                    }
+                    TextButton({ target = key; picker.launch(arrayOf("*/*")) }, enabled = !busy) { Text(stringResource(R.string.pick)) }
+                    TextButton({ set(key, "") }) { Text(stringResource(R.string.eject)) }
+                }
+            }
+
+            Section(R.string.advanced)
+            OutlinedTextField(vm["extra"]!!, { set("extra", it) }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.extra)) })
+            Button({
                 runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("vnc://127.0.0.1:5900"))) }
-                    .onFailure { status = "Install aplikasi VNC viewer dulu" }
-            }, Modifier.fillMaxWidth()) { Text("Buka VNC") }
+                    .onFailure { status = ctx.getString(R.string.no_vnc) }
+            }, Modifier.fillMaxWidth().height(56.dp)) { Text(stringResource(R.string.open_vnc)) }
         }
     }
 }
 
 @Composable
-fun Field(label: String, value: String, onChange: (String) -> Unit) =
-    OutlinedTextField(value, onChange, Modifier.fillMaxWidth(), label = { Text(label) })
+fun Section(title: Int) {
+    HorizontalDivider(Modifier.padding(top = 8.dp))
+    Text(stringResource(title), style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary)
+}
 
 @Composable
-fun Choice(label: String, value: String, options: String, onPick: (String) -> Unit) {
-    Column {
-        Text(label, style = MaterialTheme.typography.labelLarge)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            for (o in options.split(" ")) FilterChip(o == value, { onPick(o) }, { Text(o) })
+fun Picker(label: Int?, value: String, options: String, plain: String = "", onPick: (String) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(if (label != null) stringResource(label) else plain, Modifier.weight(1f))
+        Box {
+            FilledTonalButton({ open = true }) { Text("$value  \u25BE") }
+            DropdownMenu(open, { open = false }, Modifier.heightIn(max = 280.dp)) {
+                for (o in options.split(" ")) DropdownMenuItem({ Text(o) }, { onPick(o); open = false })
+            }
         }
     }
 }
