@@ -6,7 +6,16 @@ on:
 jobs:
   qemu:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     steps:
+      - name: Ambil VirGL
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ID=$(gh run list -R $GITHUB_REPOSITORY -w virgl.yml -s success -L 1 --json databaseId -q '.[0].databaseId')
+          gh run download $ID -R $GITHUB_REPOSITORY -n virgl-arm64 -D prefix
       - run: sudo apt-get update && sudo apt-get install -y ninja-build pkg-config && pipx install meson
       - name: Compile GLib dan Pixman
         run: |
@@ -78,7 +87,7 @@ jobs:
           sudo cp librt.a $S/lib/aarch64-linux-android/
           printf 'int shm_open(const char *, int, mode_t);\nint shm_unlink(const char *);\n' | sudo tee -a $S/include/sys/mman.h
           sed -i 's/^\( *\)SDL_RenderCopy(scon->real_renderer/SDL_RenderSetLogicalSize(scon->real_renderer, surface_width(scon->surface), surface_height(scon->surface));\nSDL_RenderClear(scon->real_renderer);\n&/' ui/sdl2-2d.c && grep -q RenderSetLogicalSize ui/sdl2-2d.c
-          ./configure --target-list=x86_64-softmmu --cross-prefix=$T/llvm- --cc=$T/aarch64-linux-android30-clang --cxx=$T/aarch64-linux-android30-clang++ --host-cc=gcc --prefix=/qemu --without-default-features --enable-tcg --enable-pixman --enable-sdl --audio-drv-list=sdl --enable-vnc --enable-slirp --disable-werror --disable-docs --disable-tools --disable-guest-agent --disable-pie --extra-cflags=-fPIC || { tail -60 build/meson-logs/meson-log.txt; exit 1; }
+          ./configure --target-list=x86_64-softmmu --cross-prefix=$T/llvm- --cc=$T/aarch64-linux-android30-clang --cxx=$T/aarch64-linux-android30-clang++ --host-cc=gcc --prefix=/qemu --without-default-features --enable-tcg --enable-pixman --enable-sdl --audio-drv-list=sdl --enable-vnc --enable-slirp --enable-opengl --enable-virglrenderer --extra-ldflags=-llog --disable-werror --disable-docs --disable-tools --disable-guest-agent --disable-pie --extra-cflags=-fPIC || { tail -60 build/meson-logs/meson-log.txt; exit 1; }
           ninja -k 0 -C build qemu-system-x86_64 > ninja.log 2>&1 || true
           CMD=$(ninja -C build -t commands qemu-system-x86_64 | tail -1)
           (cd build && eval "$CMD -shared -o libqemu.so") > link.log 2>&1 || { grep -h -A3 'error:' ninja.log link.log | head -80; exit 1; }

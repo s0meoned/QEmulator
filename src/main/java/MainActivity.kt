@@ -52,8 +52,9 @@ fun args(v: Map<String, String>, sdl: Boolean): List<String> {
     fun on(k: String) = if (g(k) == "1") "on" else "off"
     val avx = mapOf("AVX" to ",+xsave,+avx", "AVX2" to ",+xsave,+avx,+avx2")[g("avx")].orEmpty()
     val a = mutableListOf("-M", "${g("machine")},hpet=${on("hpet")},acpi=${on("acpi")}", "-cpu", g("cpu") + avx,
-        "-smp", hostCores(v).ifEmpty { listOf(0, 1) }.size.toString(), "-m", g("ram"), "-vga", g("vga"), "-boot", g("boot"),
+        "-smp", hostCores(v).ifEmpty { listOf(0, 1) }.size.toString(), "-m", g("ram"), "-vga", if (g("vga") != "virtio-gl") g("vga") else if (sdl) "none" else "virtio", "-boot", g("boot"),
         "-accel", "tcg,thread=${if (g("mttcg") == "1") "multi" else "single"},tb-size=${g("tb")},split-wx=${on("split")}")
+    if (g("vga") == "virtio-gl" && sdl) a += listOf("-device", "virtio-vga-gl")
     if (g("disk") == "scsi") a += listOf("-device", "lsi53c895a")
     listOf("hda", "hdb").forEachIndexed { i, k ->
         if (g(k).isEmpty()) return@forEachIndexed
@@ -144,7 +145,7 @@ fun App(page: String, index: Int) {
             val a = args(vm, vm["display"] == "SDL") + listOf("-L", File(ctx.filesDir, "pc-bios").path)
             val pinned = hostCores(vm).isNotEmpty()
             if (vm["display"] == "SDL") {
-                val i = Intent(ctx, QemuSdlActivity::class.java).putExtra("args", (a + listOf("-display", "sdl")).toTypedArray())
+                val i = Intent(ctx, QemuSdlActivity::class.java).putExtra("args", (a + listOf("-display", if (vm["vga"] == "virtio-gl") "sdl,gl=es" else "sdl")).toTypedArray())
                 if (pinned) i.putExtra("mask", mask(vm))
                 i.putExtra("prio", vm["prio"] == "1").putExtra("aaudio", vm["aaudio"] == "1")
                 ctx.startActivity(i)
@@ -304,7 +305,7 @@ fun Editor(vm: Map<String, String>, folders: List<String>, set: (String, String)
     Text("RAM: $ram MB")
     Slider(ram.toFloat(), { set("ram", ((it / 128).roundToInt() * 128).toString()) }, valueRange = 128f..4096f, steps = 30)
     Section(R.string.hardware)
-    Picker("VGA", vm["vga"]!!, "std cirrus vmware virtio") { set("vga", it) }
+    Picker("VGA", vm["vga"]!!, "std cirrus vmware virtio virtio-gl") { set("vga", it) }
     Picker(stringResource(R.string.sound), vm["sound"]!!, "none AC97 intel-hda sb16 ES1370") { set("sound", it) }
     Picker(stringResource(R.string.net), vm["net"]!!, "e1000 e1000e rtl8139 virtio-net-pci ne2k_pci pcnet i82551 vmxnet3 igb none") { set("net", it) }
     Section(R.string.storage)
