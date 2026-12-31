@@ -77,7 +77,10 @@ jobs:
           $T/llvm-ar rcs librt.a shm.o
           sudo cp librt.a $S/lib/aarch64-linux-android/
           printf 'int shm_open(const char *, int, mode_t);\nint shm_unlink(const char *);\n' | sudo tee -a $S/include/sys/mman.h
-          ./configure --target-list=x86_64-softmmu --cross-prefix=$T/llvm- --cc=$T/aarch64-linux-android30-clang --cxx=$T/aarch64-linux-android30-clang++ --host-cc=gcc --prefix=/qemu --without-default-features --enable-tcg --enable-pixman --enable-sdl --enable-vnc --enable-slirp --disable-werror --disable-docs --disable-tools --disable-guest-agent || { tail -60 build/meson-logs/meson-log.txt; exit 1; }
-          ninja -k 0 -C build qemu-system-x86_64 > ninja.log 2>&1 || { grep -A3 'error:' ninja.log | head -80; exit 1; }
+          ./configure --target-list=x86_64-softmmu --cross-prefix=$T/llvm- --cc=$T/aarch64-linux-android30-clang --cxx=$T/aarch64-linux-android30-clang++ --host-cc=gcc --prefix=/qemu --without-default-features --enable-tcg --enable-pixman --enable-sdl --enable-vnc --enable-slirp --disable-werror --disable-docs --disable-tools --disable-guest-agent --disable-pie --extra-cflags=-fPIC || { tail -60 build/meson-logs/meson-log.txt; exit 1; }
+          ninja -k 0 -C build qemu-system-x86_64 > ninja.log 2>&1 || true
+          CMD=$(ninja -C build -t commands qemu-system-x86_64 | tail -1)
+          (cd build && eval "$CMD -shared -o libqemu.so") > link.log 2>&1 || { grep -h -A3 'error:' ninja.log link.log | head -80; exit 1; }
+          $T/llvm-nm -D build/libqemu.so | grep SDL_main
       - uses: actions/upload-artifact@v4
-        with: { name: qemu-arm64, path: qemu-11.2.0/build/qemu-system-x86_64 }
+        with: { name: qemu-arm64, path: qemu-11.2.0/build/libqemu.so }
