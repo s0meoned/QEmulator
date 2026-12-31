@@ -31,6 +31,6 @@ jobs:
           ID=$(gh run list -w qemu.yml -s success -L 1 --json databaseId -q '.[0].databaseId')
           gh run download $ID -n qemu-arm64 -D src/main/jniLibs/arm64-v8a
           test -f src/main/jniLibs/arm64-v8a/libqemu.so
-      - run: gradle assembleDebug
+      - run: gradle assembleRelease
       - uses: actions/upload-artifact@v4
-        with: { name: QEmulator-apk, path: build/outputs/apk/debug/*.apk }
+        with: { name: QEmulator-apk, path: build/outputs/apk/release/*.apk }

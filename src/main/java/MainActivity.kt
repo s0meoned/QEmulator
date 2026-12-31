@@ -1,4 +1,4 @@
-@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
+@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
 package app.qemulator
 
 import android.content.*
@@ -14,6 +14,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.unit.sp
+import androidx.compose.material3.ToggleFloatingActionButtonDefaults.animateIcon
+import android.app.Activity
 import androidx.activity.compose.*
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
@@ -37,15 +39,19 @@ import kotlin.math.roundToInt
 import org.json.JSONArray
 import org.json.JSONObject
 
-val defaults = mapOf("name" to "", "folder" to "", "display" to "SDL", "machine" to "pc", "cpu" to "qemu64", "cores" to "2", "ram" to "1024",
+val defaults = mapOf("name" to "", "folder" to "", "display" to "SDL", "machine" to "pc", "cpu" to "qemu64", "mttcg" to "1", "affinity" to "", "ram" to "1024",
     "vga" to "std", "sound" to "none", "net" to "user", "boot" to "d", "hda" to "", "hdb" to "", "cdrom" to "", "fda" to "", "extra" to "")
+
+fun hostCores(v: Map<String, String>) = v["affinity"].orEmpty().split(",").mapNotNull { it.toIntOrNull() }
+fun mask(v: Map<String, String>) = hostCores(v).fold(0L) { m, c -> m or (1L shl c) }.toString(16)
+object Nav { var folder = "" }
 
 fun args(v: Map<String, String>): List<String> {
     fun g(k: String) = v[k].orEmpty()
-    val a = mutableListOf("-M", g("machine"), "-cpu", g("cpu"), "-smp", g("cores"), "-m", g("ram"), "-vga", g("vga"), "-boot", g("boot"))
+    val a = mutableListOf("-M", g("machine"), "-cpu", g("cpu"), "-smp", hostCores(v).ifEmpty { listOf(0, 1) }.size.toString(), "-accel", "tcg,thread=${if (g("mttcg") == "1") "multi" else "single"},tb-size=256", "-m", g("ram"), "-vga", g("vga"), "-boot", g("boot"))
     for (d in listOf("hda", "hdb", "cdrom", "fda")) if (g(d).isNotBlank()) a += listOf("-$d", g(d))
     a += if (g("net") == "none") listOf("-nic", "none") else listOf("-nic", "user,model=${g("net").replace("user", "e1000")}")
-    if (g("sound") != "none") a += listOf("-device", g("sound"))
+    if (g("sound") != "none") a += listOf("-audiodev", "none,id=a0", "-device", "${g("sound")},audiodev=a0")
     a += g("extra").split(" ").filter { it.isNotBlank() }
     return a
 }
@@ -60,56 +66,68 @@ fun copyAssets(ctx: Context, path: String) {
 object Vnc { var process: Process? = null }
 
 class MainActivity : ComponentActivity() {
+    private var resumes by mutableStateOf(0)
+    override fun onResume() { super.onResume(); resumes++ }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        val page = intent.getStringExtra("page") ?: "home"
+        val index = intent.getIntExtra("index", 0)
         setContent {
             val dark = isSystemInDarkTheme()
             val colors = if (Build.VERSION.SDK_INT >= 31) {
                 if (dark) dynamicDarkColorScheme(this) else dynamicLightColorScheme(this)
             } else if (dark) darkColorScheme() else lightColorScheme()
-            MaterialExpressiveTheme(colorScheme = colors, motionScheme = MotionScheme.expressive()) { App() }
+            val base = Typography()
+            val type = base.copy(headlineMedium = base.headlineMedium.copy(fontSize = 44.sp, lineHeight = 52.sp))
+            MaterialExpressiveTheme(colorScheme = colors, motionScheme = MotionScheme.expressive(), typography = type) {
+                key(if (page == "home") resumes else 0) { App(page, index) }
+            }
         }
     }
 }
 
 @Composable
-fun App() {
+fun App(page: String, index: Int) {
     val ctx = LocalContext.current
+    val activity = ctx as Activity
     val prefs = remember { ctx.getSharedPreferences("vm", Context.MODE_PRIVATE) }
     val vms = remember {
-        val list = mutableStateListOf<Map<String, String>>()
         val saved = JSONArray(prefs.getString("vms", "[]"))
-        for (i in 0 until saved.length()) {
-            val j = saved.getJSONObject(i)
-            list.add(defaults.mapValues { j.optString(it.key, it.value) })
+        mutableStateListOf<Map<String, String>>().apply {
+            for (i in 0 until saved.length()) saved.getJSONObject(i).let { j -> add(defaults.mapValues { j.optString(it.key, it.value) }) }
         }
-        list
     }
-    fun save() = prefs.edit().putString("vms", JSONArray(vms.map { JSONObject(it) }).toString()).apply()
-    var page by remember { mutableStateOf("home") }
-    var index by remember { mutableStateOf(0) }
-    val folders = remember { mutableStateListOf<String>().apply { val f = JSONArray(prefs.getString("folders", "[]")); for (i in 0 until f.length()) add(f.getString(i)) } }
-    fun saveFolders() = prefs.edit().putString("folders", JSONArray(folders.toList()).toString()).apply()
-    var folder by remember { mutableStateOf("") }
+    val folders = remember {
+        val f = JSONArray(prefs.getString("folders", "[]"))
+        mutableStateListOf<String>().apply { for (i in 0 until f.length()) add(f.getString(i)) }
+    }
+    fun save() = prefs.edit().putString("vms", JSONArray(vms.map { JSONObject(it) }).toString())
+        .putString("folders", JSONArray(folders.toList()).toString()).apply()
+    var folder by remember { mutableStateOf(Nav.folder) }
+    fun openFolder(f: String) { folder = f; Nav.folder = f }
     var menu by remember { mutableStateOf(false) }
     var ask by remember { mutableStateOf(false) }
     var newName by remember { mutableStateOf("") }
     var message by remember { mutableStateOf("") }
-    BackHandler(page != "home" || folder != "" || menu) { if (menu) menu = false else if (page != "home") page = "home" else folder = "" }
+    fun go(p: String, i: Int = 0) = activity.startActivity(Intent(activity, MainActivity::class.java).putExtra("page", p).putExtra("index", i))
+    BackHandler(menu || (page == "home" && folder != "")) { if (menu) menu = false else openFolder("") }
 
     fun start(vm: Map<String, String>) {
         runCatching {
             copyAssets(ctx, "pc-bios")
             val a = args(vm) + listOf("-L", File(ctx.filesDir, "pc-bios").path)
+            val pinned = hostCores(vm).isNotEmpty()
             if (vm["display"] == "SDL") {
-                val all = a + listOf("-display", "sdl", "-accel", "tcg,thread=multi,tb-size=256")
-                ctx.startActivity(Intent(ctx, QemuSdlActivity::class.java).putExtra("args", all.toTypedArray()))
+                val i = Intent(ctx, QemuSdlActivity::class.java).putExtra("args", (a + listOf("-display", "sdl")).toTypedArray())
+                if (pinned) i.putExtra("mask", mask(vm))
+                ctx.startActivity(i)
             } else {
                 Vnc.process?.destroy()
                 val dir = ctx.applicationInfo.nativeLibraryDir
-                val pb = ProcessBuilder(listOf("$dir/libqemu-system-x86_64.so") + a + listOf("-vnc", "127.0.0.1:0"))
-                    .redirectErrorStream(true).redirectOutput(File(ctx.filesDir, "qemu.log"))
+                val cmd = (if (pinned) listOf("/system/bin/taskset", mask(vm)) else emptyList()) +
+                    "$dir/libqemu-system-x86_64.so" + a + listOf("-vnc", "127.0.0.1:0")
+                val pb = ProcessBuilder(cmd).redirectErrorStream(true).redirectOutput(File(ctx.filesDir, "qemu.log"))
                 pb.environment()["LD_LIBRARY_PATH"] = dir
                 Vnc.process = pb.start()
                 message = ctx.getString(R.string.running)
@@ -117,49 +135,48 @@ fun App() {
         }.onFailure { message = ctx.getString(R.string.failed, it.message) }
     }
 
-    val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior(rememberTopAppBarState())
-    val title = when (page) {
-        "about" -> stringResource(R.string.about)
-        "edit" -> vms.getOrNull(index)?.get("name").orEmpty().ifEmpty { stringResource(R.string.new_vm) }
-        else -> folder.ifEmpty { "QEmulator" }
-    }
+    val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     Scaffold(
         modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
         topBar = {
             LargeTopAppBar(
-                title = { Text(title, fontWeight = FontWeight.Black, maxLines = 1, fontSize = (46 - 24 * scroll.state.collapsedFraction).sp) },
-                expandedHeight = 140.dp,
-                navigationIcon = { if (page != "home") IconButton({ page = "home" }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, null) } },
+                title = {
+                    Text(when (page) {
+                        "about" -> stringResource(R.string.about)
+                        "edit" -> vms.getOrNull(index)?.get("name").orEmpty().ifEmpty { stringResource(R.string.new_vm) }
+                        else -> folder.ifEmpty { "QEmulator" }
+                    }, fontWeight = FontWeight.Black, maxLines = 1)
+                },
+                navigationIcon = {
+                    if (page != "home" || folder != "") IconButton({ if (page == "home") openFolder("") else activity.finish() }) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, null)
+                    }
+                },
                 actions = {
                     if (page == "home" && folder != "") IconButton({
                         vms.indices.forEach { if (vms[it]["folder"] == folder) vms[it] = vms[it] + ("folder" to "") }
-                        folders.remove(folder); folder = ""; save(); saveFolders()
+                        folders.remove(folder); openFolder(""); save()
                     }) { Icon(Icons.Rounded.Delete, null) }
-                    if (page == "home") IconButton({ page = "about" }) { Icon(Icons.Rounded.Info, null) }
-                    if (page == "edit") {
-                        IconButton({ page = "home"; vms.removeAt(index); save() }) { Icon(Icons.Rounded.Delete, null) }
-                        FilledIconButton({ vms.getOrNull(index)?.let { start(it) } }) { Icon(Icons.Rounded.PlayArrow, null) }
+                    if (page == "home") IconButton({ go("about") }) { Icon(Icons.Rounded.Info, null) }
+                    if (page == "edit" && index in vms.indices) {
+                        IconButton({ vms.removeAt(index); save(); activity.finish() }) { Icon(Icons.Rounded.Delete, null) }
+                        FilledIconButton({ start(vms[index]) }, shapes = IconButtonDefaults.shapes()) { Icon(Icons.Rounded.PlayArrow, null) }
                     }
                 },
                 scrollBehavior = scroll
             )
         },
         floatingActionButton = {
-            if (page == "home") Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                val bouncy = spring<Float>(dampingRatio = 0.55f, stiffness = 500f)
-                AnimatedVisibility(menu, enter = scaleIn(bouncy) + fadeIn(), exit = scaleOut() + fadeOut()) {
-                    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ExtendedFloatingActionButton({ menu = false; newName = ""; ask = true }, shape = CircleShape) { Text("New Folder") }
-                        ExtendedFloatingActionButton({
-                            menu = false; vms.add(defaults + ("folder" to folder)); save(); index = vms.lastIndex; page = "edit"
-                        }, shape = CircleShape) { Text("New VM") }
-                    }
+            if (page == "home") FloatingActionButtonMenu(menu, button = {
+                ToggleFloatingActionButton(menu, { menu = it }) {
+                    Icon(if (checkedProgress > 0.5f) Icons.Rounded.Close else Icons.Rounded.Add, null, Modifier.animateIcon({ checkedProgress }))
                 }
-                val corner by animateDpAsState(if (menu) 28.dp else 16.dp, label = "corner")
-                val angle by animateFloatAsState(if (menu) 45f else 0f, bouncy, label = "angle")
-                FloatingActionButton({ menu = !menu }, shape = RoundedCornerShape(corner)) {
-                    Icon(Icons.Rounded.Add, null, Modifier.rotate(angle))
-                }
+            }) {
+                FloatingActionButtonMenuItem({
+                    menu = false; vms.add(defaults + ("folder" to folder)); save(); go("edit", vms.lastIndex)
+                }, icon = { Icon(Icons.Rounded.Add, null) }, text = { Text("New VM") })
+                FloatingActionButtonMenuItem({ menu = false; newName = ""; ask = true },
+                    icon = { Icon(Icons.Rounded.Menu, null) }, text = { Text("New Folder") })
             }
         }
     ) { pad ->
@@ -168,62 +185,42 @@ fun App() {
             text = { OutlinedTextField(newName, { newName = it.replace("|", "") }, singleLine = true) },
             confirmButton = { Button({
                 val n = newName.trim()
-                if (n.isNotEmpty() && n !in folders) { folders.add(n); saveFolders() }
+                if (n.isNotEmpty() && n !in folders) { folders.add(n); save() }
                 ask = false
             }) { Text("OK") } })
-        AnimatedContent(page, transitionSpec = {
-            val dir = if (targetState == "home") -1 else 1
-            (slideInHorizontally(spring(0.8f, 380f)) { it / 3 * dir } + fadeIn()) togetherWith
-                (slideOutHorizontally { -it / 4 * dir } + fadeOut())
-        }, label = "page") { shown ->
-            Column(
-                Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                if (message.isNotEmpty()) Card(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(16.dp)) {
-                        Text(message)
-                        Row {
-                            TextButton({ runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("vnc://127.0.0.1:5900"))) } }) { Text(stringResource(R.string.open_vnc)) }
-                            TextButton({ Vnc.process?.destroy(); message = "" }) { Text(stringResource(R.string.stop)) }
-                        }
+        Column(
+            Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (message.isNotEmpty()) Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp)) {
+                    Text(message)
+                    Row {
+                        TextButton({ runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("vnc://127.0.0.1:5900"))) } }) { Text(stringResource(R.string.open_vnc)) }
+                        TextButton({ Vnc.process?.destroy(); message = "" }) { Text(stringResource(R.string.stop)) }
                     }
                 }
-                when (shown) {
-                    "about" -> About()
-                    "edit" -> vms.getOrNull(index)?.let { vm ->
-                        Editor(vm, folders) { k, v -> if (index in vms.indices) { vms[index] = vms[index] + (k to v); save() } }
+            }
+            when (page) {
+                "about" -> About()
+                "edit" -> vms.getOrNull(index)?.let { vm ->
+                    Editor(vm, folders) { k, v -> if (index in vms.indices) { vms[index] = vms[index] + (k to v); save() } }
+                }
+                else -> {
+                    if (folder == "") folders.forEach { f ->
+                        Card({ openFolder(f) }, shape = MaterialTheme.shapes.extraLarge) {
+                            ListItem({ Text(f) }, supportingContent = { Text("Folder") },
+                                colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.tertiaryContainer))
+                        }
                     }
-                    else -> {
-                        if (folder == "") folders.forEach { f ->
-                            Card({ folder = f }, Modifier.fillMaxWidth(), shape = CircleShape,
-                                colors = CardDefaults.cardColors(MaterialTheme.colorScheme.tertiaryContainer)) {
-                                Text("\uD83D\uDCC1  $f", Modifier.padding(24.dp), style = MaterialTheme.typography.titleLarge)
-                            }
-                        }
-                        if (vms.isEmpty() && folders.isEmpty()) Column(Modifier.fillMaxWidth().padding(top = 64.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                            Surface(shape = MaterialShapes.Cookie9Sided.toShape(), color = MaterialTheme.colorScheme.primaryContainer) {
-                                Icon(Icons.Rounded.Add, null, Modifier.padding(40.dp).size(64.dp))
-                            }
-                            Text(stringResource(R.string.add_hint), Modifier.padding(24.dp), textAlign = TextAlign.Center)
-                        }
-                        val c = MaterialTheme.colorScheme
-                        vms.forEachIndexed { i, vm ->
-                            if (vm["folder"] == folder) ElevatedCard({ index = i; page = "edit" }, Modifier.fillMaxWidth(), shape = RoundedCornerShape(40.dp)) {
-                                Box(Modifier.padding(10.dp).fillMaxWidth().height(160.dp)
-                                    .background(Brush.linearGradient(listOf(c.primary, c.tertiary)), RoundedCornerShape(32.dp))) {
-                                    Text("${vm["ram"]} MB", Modifier.align(Alignment.Center), color = c.onPrimary,
-                                        style = MaterialTheme.typography.displayMedium, fontWeight = FontWeight.Black)
-                                    Surface({ start(vm) }, Modifier.align(Alignment.BottomEnd).padding(12.dp).size(72.dp),
-                                        shape = MaterialShapes.Cookie9Sided.toShape(), color = c.onPrimary) {
-                                        Box(contentAlignment = Alignment.Center) { Icon(Icons.Rounded.PlayArrow, null, Modifier.size(36.dp), tint = c.primary) }
-                                    }
-                                }
-                                Column(Modifier.padding(24.dp, 4.dp, 24.dp, 20.dp)) {
-                                    Text(vm["name"]!!.ifEmpty { stringResource(R.string.new_vm) }, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                                    Text("x86_64 · ${vm["cores"]} core · ${vm["display"]}")
-                                }
-                            }
+                    if (vms.isEmpty() && folders.isEmpty()) Text(stringResource(R.string.add_hint), Modifier.fillMaxWidth().padding(top = 96.dp), textAlign = TextAlign.Center)
+                    vms.forEachIndexed { i, vm ->
+                        if (vm["folder"] == folder) Card({ go("edit", i) }, shape = MaterialTheme.shapes.extraLarge) {
+                            ListItem({ Text(vm["name"]!!.ifEmpty { stringResource(R.string.new_vm) }, style = MaterialTheme.typography.titleLarge) },
+                                supportingContent = { Text("x86_64 · ${vm["ram"]} MB · ${vm["display"]}") },
+                                trailingContent = {
+                                    FilledIconButton({ start(vm) }, Modifier.size(56.dp), shapes = IconButtonDefaults.shapes()) { Icon(Icons.Rounded.PlayArrow, null) }
+                                })
                         }
                     }
                 }
@@ -264,9 +261,18 @@ fun Editor(vm: Map<String, String>, folders: List<String>, set: (String, String)
     Picker(stringResource(R.string.display), vm["display"]!!, "SDL VNC") { set("display", it) }
     Section(R.string.system)
     Picker(stringResource(R.string.arch), "x86_64", "x86_64") {}
-    Picker(stringResource(R.string.machine), vm["machine"]!!, "pc q35 isapc") { set("machine", it) }
+    Picker(stringResource(R.string.machine), vm["machine"]!!, "pc q35") { set("machine", it) }
     Picker("CPU", vm["cpu"]!!, "qemu64 qemu32 max Nehalem pentium3 486") { set("cpu", it) }
-    Picker(stringResource(R.string.cores), vm["cores"]!!, "1 2 4 8") { set("cores", it) }
+    Text("CPU Affinity")
+    val pinned = hostCores(vm)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (c in 0 until Runtime.getRuntime().availableProcessors())
+            ToggleButton(c in pinned, { on -> set("affinity", (if (on) pinned + c else pinned - c).sorted().joinToString(",")) }) { Text("CPU $c") }
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Checkbox(vm["mttcg"] == "1", { set("mttcg", if (it) "1" else "0") })
+        Text("MTTCG (multi-thread TCG)")
+    }
     val ram = vm["ram"]!!.toIntOrNull() ?: 1024
     Text("RAM: $ram MB")
     Slider(ram.toFloat(), { set("ram", ((it / 128).roundToInt() * 128).toString()) }, valueRange = 128f..4096f, steps = 30)

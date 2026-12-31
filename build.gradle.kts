@@ -27,3 +27,11 @@ dependencies {
     implementation("androidx.compose.material3:material3:1.4.0-alpha14")
     implementation("androidx.compose.material:material-icons-core:1.7.8")
 }
+android {
+    lint { checkReleaseBuilds = false }
+    buildTypes { getByName("release") {
+        isMinifyEnabled = true
+        signingConfig = signingConfigs.getByName("debug")
+        proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard.pro")
+    } }
+}

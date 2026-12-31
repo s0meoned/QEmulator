@@ -1,0 +1,3 @@
+-keep class org.libsdl.app.** { *; }
+-keep class app.qemulator.** { *; }
+-dontwarn org.libsdl.**
