@@ -219,7 +219,7 @@ fun App(page: String, index: Int) {
                             ListItem({ Text(vm["name"]!!.ifEmpty { stringResource(R.string.new_vm) }, style = MaterialTheme.typography.titleLarge) },
                                 supportingContent = { Text("x86_64 · ${vm["ram"]} MB · ${vm["display"]}") },
                                 trailingContent = {
-                                    FilledIconButton({ start(vm) }, Modifier.size(56.dp), shapes = IconButtonDefaults.shapes()) { Icon(Icons.Rounded.PlayArrow, null) }
+                                    FilledIconButton({ start(vm) }, modifier = Modifier.size(56.dp), shapes = IconButtonDefaults.shapes()) { Icon(Icons.Rounded.PlayArrow, null) }
                                 })
                         }
                     }
