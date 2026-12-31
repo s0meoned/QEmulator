@@ -7,6 +7,13 @@ import android.os.*
 import java.lang.Process
 import android.provider.OpenableColumns
 import androidx.activity.*
+import androidx.compose.animation.*
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.unit.sp
 import androidx.activity.compose.*
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
@@ -30,7 +37,7 @@ import kotlin.math.roundToInt
 import org.json.JSONArray
 import org.json.JSONObject
 
-val defaults = mapOf("name" to "", "display" to "SDL", "machine" to "pc", "cpu" to "qemu64", "cores" to "2", "ram" to "1024",
+val defaults = mapOf("name" to "", "folder" to "", "display" to "SDL", "machine" to "pc", "cpu" to "qemu64", "cores" to "2", "ram" to "1024",
     "vga" to "std", "sound" to "none", "net" to "user", "boot" to "d", "hda" to "", "hdb" to "", "cdrom" to "", "fda" to "", "extra" to "")
 
 fun args(v: Map<String, String>): List<String> {
@@ -82,15 +89,21 @@ fun App() {
     fun save() = prefs.edit().putString("vms", JSONArray(vms.map { JSONObject(it) }).toString()).apply()
     var page by remember { mutableStateOf("home") }
     var index by remember { mutableStateOf(0) }
+    val folders = remember { mutableStateListOf<String>().apply { val f = JSONArray(prefs.getString("folders", "[]")); for (i in 0 until f.length()) add(f.getString(i)) } }
+    fun saveFolders() = prefs.edit().putString("folders", JSONArray(folders.toList()).toString()).apply()
+    var folder by remember { mutableStateOf("") }
+    var menu by remember { mutableStateOf(false) }
+    var ask by remember { mutableStateOf(false) }
+    var newName by remember { mutableStateOf("") }
     var message by remember { mutableStateOf("") }
-    BackHandler(page != "home") { page = "home" }
+    BackHandler(page != "home" || folder != "" || menu) { if (menu) menu = false else if (page != "home") page = "home" else folder = "" }
 
     fun start(vm: Map<String, String>) {
         runCatching {
             copyAssets(ctx, "pc-bios")
             val a = args(vm) + listOf("-L", File(ctx.filesDir, "pc-bios").path)
             if (vm["display"] == "SDL") {
-                val all = a + listOf("-display", "sdl", "-usb", "-device", "usb-tablet")
+                val all = a + listOf("-display", "sdl", "-accel", "tcg,thread=multi,tb-size=256")
                 ctx.startActivity(Intent(ctx, QemuSdlActivity::class.java).putExtra("args", all.toTypedArray()))
             } else {
                 Vnc.process?.destroy()
@@ -108,15 +121,20 @@ fun App() {
     val title = when (page) {
         "about" -> stringResource(R.string.about)
         "edit" -> vms.getOrNull(index)?.get("name").orEmpty().ifEmpty { stringResource(R.string.new_vm) }
-        else -> "QEmulator"
+        else -> folder.ifEmpty { "QEmulator" }
     }
     Scaffold(
         modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
         topBar = {
             LargeTopAppBar(
-                title = { Text(title, fontWeight = FontWeight.Bold) },
+                title = { Text(title, fontWeight = FontWeight.Black, maxLines = 1, fontSize = (46 - 24 * scroll.state.collapsedFraction).sp) },
+                expandedHeight = 140.dp,
                 navigationIcon = { if (page != "home") IconButton({ page = "home" }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, null) } },
                 actions = {
+                    if (page == "home" && folder != "") IconButton({
+                        vms.indices.forEach { if (vms[it]["folder"] == folder) vms[it] = vms[it] + ("folder" to "") }
+                        folders.remove(folder); folder = ""; save(); saveFolders()
+                    }) { Icon(Icons.Rounded.Delete, null) }
                     if (page == "home") IconButton({ page = "about" }) { Icon(Icons.Rounded.Info, null) }
                     if (page == "edit") {
                         IconButton({ page = "home"; vms.removeAt(index); save() }) { Icon(Icons.Rounded.Delete, null) }
@@ -127,12 +145,37 @@ fun App() {
             )
         },
         floatingActionButton = {
-            if (page == "home") LargeFloatingActionButton({
-                vms.add(defaults); save(); index = vms.lastIndex; page = "edit"
-            }) { Icon(Icons.Rounded.Add, null, Modifier.size(36.dp)) }
+            if (page == "home") Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val bouncy = spring<Float>(dampingRatio = 0.55f, stiffness = 500f)
+                AnimatedVisibility(menu, enter = scaleIn(bouncy) + fadeIn(), exit = scaleOut() + fadeOut()) {
+                    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ExtendedFloatingActionButton({ menu = false; newName = ""; ask = true }, shape = CircleShape) { Text("New Folder") }
+                        ExtendedFloatingActionButton({
+                            menu = false; vms.add(defaults + ("folder" to folder)); save(); index = vms.lastIndex; page = "edit"
+                        }, shape = CircleShape) { Text("New VM") }
+                    }
+                }
+                val corner by animateDpAsState(if (menu) 28.dp else 16.dp, label = "corner")
+                val angle by animateFloatAsState(if (menu) 45f else 0f, bouncy, label = "angle")
+                FloatingActionButton({ menu = !menu }, shape = RoundedCornerShape(corner)) {
+                    Icon(Icons.Rounded.Add, null, Modifier.rotate(angle))
+                }
+            }
         }
     ) { pad ->
-        key(page) {
+        if (ask) AlertDialog({ ask = false },
+            title = { Text("New Folder") },
+            text = { OutlinedTextField(newName, { newName = it.replace("|", "") }, singleLine = true) },
+            confirmButton = { Button({
+                val n = newName.trim()
+                if (n.isNotEmpty() && n !in folders) { folders.add(n); saveFolders() }
+                ask = false
+            }) { Text("OK") } })
+        AnimatedContent(page, transitionSpec = {
+            val dir = if (targetState == "home") -1 else 1
+            (slideInHorizontally(spring(0.8f, 380f)) { it / 3 * dir } + fadeIn()) togetherWith
+                (slideOutHorizontally { -it / 4 * dir } + fadeOut())
+        }, label = "page") { shown ->
             Column(
                 Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -146,26 +189,39 @@ fun App() {
                         }
                     }
                 }
-                when (page) {
+                when (shown) {
                     "about" -> About()
                     "edit" -> vms.getOrNull(index)?.let { vm ->
-                        Editor(vm) { k, v -> if (index in vms.indices) { vms[index] = vms[index] + (k to v); save() } }
+                        Editor(vm, folders) { k, v -> if (index in vms.indices) { vms[index] = vms[index] + (k to v); save() } }
                     }
                     else -> {
-                        if (vms.isEmpty()) Column(Modifier.fillMaxWidth().padding(top = 64.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        if (folder == "") folders.forEach { f ->
+                            Card({ folder = f }, Modifier.fillMaxWidth(), shape = CircleShape,
+                                colors = CardDefaults.cardColors(MaterialTheme.colorScheme.tertiaryContainer)) {
+                                Text("\uD83D\uDCC1  $f", Modifier.padding(24.dp), style = MaterialTheme.typography.titleLarge)
+                            }
+                        }
+                        if (vms.isEmpty() && folders.isEmpty()) Column(Modifier.fillMaxWidth().padding(top = 64.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                             Surface(shape = MaterialShapes.Cookie9Sided.toShape(), color = MaterialTheme.colorScheme.primaryContainer) {
                                 Icon(Icons.Rounded.Add, null, Modifier.padding(40.dp).size(64.dp))
                             }
                             Text(stringResource(R.string.add_hint), Modifier.padding(24.dp), textAlign = TextAlign.Center)
                         }
+                        val c = MaterialTheme.colorScheme
                         vms.forEachIndexed { i, vm ->
-                            ElevatedCard({ index = i; page = "edit" }, Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.extraLarge) {
-                                Row(Modifier.padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text(vm["name"]!!.ifEmpty { stringResource(R.string.new_vm) }, style = MaterialTheme.typography.titleLarge)
-                                        Text("x86_64 · ${vm["ram"]} MB · ${vm["display"]}")
+                            if (vm["folder"] == folder) ElevatedCard({ index = i; page = "edit" }, Modifier.fillMaxWidth(), shape = RoundedCornerShape(40.dp)) {
+                                Box(Modifier.padding(10.dp).fillMaxWidth().height(160.dp)
+                                    .background(Brush.linearGradient(listOf(c.primary, c.tertiary)), RoundedCornerShape(32.dp))) {
+                                    Text("${vm["ram"]} MB", Modifier.align(Alignment.Center), color = c.onPrimary,
+                                        style = MaterialTheme.typography.displayMedium, fontWeight = FontWeight.Black)
+                                    Surface({ start(vm) }, Modifier.align(Alignment.BottomEnd).padding(12.dp).size(72.dp),
+                                        shape = MaterialShapes.Cookie9Sided.toShape(), color = c.onPrimary) {
+                                        Box(contentAlignment = Alignment.Center) { Icon(Icons.Rounded.PlayArrow, null, Modifier.size(36.dp), tint = c.primary) }
                                     }
-                                    FilledIconButton({ start(vm) }, Modifier.size(56.dp)) { Icon(Icons.Rounded.PlayArrow, null) }
+                                }
+                                Column(Modifier.padding(24.dp, 4.dp, 24.dp, 20.dp)) {
+                                    Text(vm["name"]!!.ifEmpty { stringResource(R.string.new_vm) }, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                                    Text("x86_64 · ${vm["cores"]} core · ${vm["display"]}")
                                 }
                             }
                         }
@@ -177,7 +233,7 @@ fun App() {
 }
 
 @Composable
-fun Editor(vm: Map<String, String>, set: (String, String) -> Unit) {
+fun Editor(vm: Map<String, String>, folders: List<String>, set: (String, String) -> Unit) {
     val ctx = LocalContext.current
     var target by remember { mutableStateOf("cdrom") }
     var busy by remember { mutableStateOf(false) }
@@ -204,6 +260,7 @@ fun Editor(vm: Map<String, String>, set: (String, String) -> Unit) {
         }
     }
     OutlinedTextField(vm["name"]!!, { set("name", it) }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.name)) })
+    Picker("Folder", vm["folder"]!!.ifEmpty { "-" }, (listOf("-") + folders).joinToString("|") + "|") { set("folder", if (it == "-") "" else it) }
     Picker(stringResource(R.string.display), vm["display"]!!, "SDL VNC") { set("display", it) }
     Section(R.string.system)
     Picker(stringResource(R.string.arch), "x86_64", "x86_64") {}
@@ -264,7 +321,7 @@ fun Picker(label: String, value: String, options: String, onPick: (String) -> Un
         Box {
             FilledTonalButton({ open = true }) { Text(value); Icon(Icons.Rounded.ArrowDropDown, null) }
             DropdownMenu(open, { open = false }, Modifier.heightIn(max = 280.dp)) {
-                for (o in options.split(" ")) DropdownMenuItem({ Text(o) }, { onPick(o); open = false })
+                for (o in options.split(if ('|' in options) '|' else ' ').filter { it.isNotEmpty() }) DropdownMenuItem({ Text(o) }, { onPick(o); open = false })
             }
         }
     }
