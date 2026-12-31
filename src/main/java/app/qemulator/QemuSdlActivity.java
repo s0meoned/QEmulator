@@ -21,7 +21,14 @@ public class QemuSdlActivity extends org.libsdl.app.SDLActivity {
     protected void onCreate(Bundle state) {
         try {
             Os.setenv("TMPDIR", getCacheDir().getPath(), true);
-            Os.dup2(new FileOutputStream(new File(getFilesDir(), "qemu.log")).getFD(), 2);
+            File file = new File(getFilesDir(), "qemu.log");
+            file.delete();
+            java.io.FileDescriptor fd = new FileOutputStream(file, true).getFD();
+            Os.dup2(fd, 1);
+            Os.dup2(fd, 2);
+            Os.setenv("SDL_AUDIODRIVER", getIntent().getBooleanExtra("aaudio", true) ? "aaudio" : "openslES", true);
+            log(android.os.Build.MODEL + " Android " + android.os.Build.VERSION.RELEASE);
+            log("qemu " + String.join(" ", getIntent().getStringArrayExtra("args")));
         } catch (Exception e) {
             android.util.Log.e("QEmulator", "setup", e);
         }
@@ -33,14 +40,36 @@ public class QemuSdlActivity extends org.libsdl.app.SDLActivity {
         });
         addTouchpad();
         addMenu();
-        String mask = getIntent().getStringExtra("mask");
-        if (mask != null) for (int ms : new int[] { 1000, 5000 }) handler.postDelayed(() -> {
+        boolean prio = getIntent().getBooleanExtra("prio", false);
+        String chosen = getIntent().getStringExtra("mask");
+        String mask = chosen == null && prio ? bigMask() : chosen;
+        for (int ms : new int[] { 1500, 6000 }) handler.postDelayed(() -> {
             try {
-                Runtime.getRuntime().exec(new String[] { "/system/bin/taskset", "-a", "-p", mask, "" + android.os.Process.myPid() });
-            } catch (Exception e) {
-                android.util.Log.e("QEmulator", "affinity", e);
-            }
+                if (mask != null) {
+                    Process p = new ProcessBuilder("/system/bin/taskset", "-a", "-p", mask, "" + android.os.Process.myPid()).redirectErrorStream(true).start();
+                    log("affinity mask " + mask + ", taskset exit " + p.waitFor());
+                }
+                if (prio) for (String t : new File("/proc/self/task").list()) android.os.Process.setThreadPriority(Integer.parseInt(t), -8);
+            } catch (Exception e) { log("affinity/priority: " + e); }
         }, ms);
+    }
+
+    private void log(String line) {
+        try (FileOutputStream out = new FileOutputStream(new File(getFilesDir(), "qemu.log"), true)) {
+            out.write(("[app] " + line + "\n").getBytes());
+        } catch (Exception ignored) { }
+    }
+
+    private String bigMask() {
+        long best = 0, mask = 0;
+        for (int c = 0; c < Runtime.getRuntime().availableProcessors(); c++) {
+            try (java.io.BufferedReader in = new java.io.BufferedReader(new java.io.FileReader("/sys/devices/system/cpu/cpu" + c + "/cpufreq/cpuinfo_max_freq"))) {
+                long f = Long.parseLong(in.readLine().trim());
+                if (f > best) { best = f; mask = 0; }
+                if (f == best) mask |= 1L << c;
+            } catch (Exception ignored) { }
+        }
+        return mask == 0 ? null : Long.toHexString(mask);
     }
 
     private void fit(int width, int height) {
@@ -112,21 +141,34 @@ public class QemuSdlActivity extends org.libsdl.app.SDLActivity {
         });
         more.setOnClickListener(v -> {
             PopupMenu menu = new PopupMenu(this, v);
-            String[] items = { getString(R.string.keyboard), getString(R.string.rotate), "Ctrl+Alt+Del", "Esc", "QEMU Log", getString(R.string.poweroff) };
-            for (int i = 0; i < items.length; i++) menu.getMenu().add(0, i, i, items[i]);
-            menu.setOnMenuItemClickListener(item -> {
-                int id = item.getItemId();
-                if (id == 0) showTextInput(0, 0, 1, 1);
-                else if (id == 1) setRequestedOrientation(getResources().getConfiguration().orientation == 1
+            Menu m = menu.getMenu();
+            m.add(getString(R.string.keyboard)).setOnMenuItemClickListener(i -> { showTextInput(0, 0, 1, 1); return true; });
+            SubMenu keys = m.addSubMenu("Keys");
+            key(keys, "Ctrl+Alt+Del", 113, 57, 112);
+            key(keys, "Esc", 111);
+            key(keys, "Tab", 61);
+            key(keys, "Enter", 66);
+            key(keys, "Ctrl+C", 113, 31);
+            key(keys, "Alt+Tab", 57, 61);
+            key(keys, "Alt+F4", 57, 134);
+            key(keys, "F1", 131);
+            key(keys, "F2", 132);
+            key(keys, "F12", 142);
+            SubMenu mouse = m.addSubMenu("Mouse");
+            mouse.add("Left click").setOnMenuItemClickListener(i -> { click(1); return true; });
+            mouse.add("Right click").setOnMenuItemClickListener(i -> { click(2); return true; });
+            m.add(getString(R.string.rotate)).setOnMenuItemClickListener(i -> {
+                setRequestedOrientation(getResources().getConfiguration().orientation == 1
                         ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE : ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT);
-                else if (id == 2) press(KeyEvent.KEYCODE_CTRL_LEFT, KeyEvent.KEYCODE_ALT_LEFT, KeyEvent.KEYCODE_FORWARD_DEL);
-                else if (id == 3) press(KeyEvent.KEYCODE_ESCAPE);
-                else if (id == 4) showLog();
-                else finish();
                 return true;
             });
+            m.add("QEMU Log").setOnMenuItemClickListener(i -> { showLog(); return true; });
+            m.add(getString(R.string.poweroff)).setOnMenuItemClickListener(i -> { finish(); return true; });
             menu.show();
         });
+    }
+    private void key(SubMenu menu, String name, int... codes) {
+        menu.add(name).setOnMenuItemClickListener(i -> { press(codes); return true; });
     }
 
     private void click(int button) {
@@ -137,12 +179,37 @@ public class QemuSdlActivity extends org.libsdl.app.SDLActivity {
         for (int k : keys) onNativeKeyDown(k);
         handler.postDelayed(() -> { for (int k : keys) onNativeKeyUp(k); }, 100);
     }
-    private void showLog() {
-        String text;
+    private String readLog() {
         try {
-            text = new String(java.nio.file.Files.readAllBytes(new File(getFilesDir(), "qemu.log").toPath()));
-        } catch (Exception e) { text = e.toString(); }
-        new AlertDialog.Builder(this).setTitle("QEMU Log").setMessage(text.isEmpty() ? "(kosong)" : text).setPositiveButton("OK", null).show();
+            String s = new String(java.nio.file.Files.readAllBytes(new File(getFilesDir(), "qemu.log").toPath()));
+            return s.substring(Math.max(0, s.length() - 8000));
+        } catch (Exception e) { return e.toString(); }
+    }
+    private void showLog() {
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("QEMU Log").setMessage(readLog())
+                .setPositiveButton("OK", null).setNeutralButton("Share ZIP", (d, w) -> shareLog()).show();
+        handler.postDelayed(new Runnable() {
+            public void run() {
+                if (!dialog.isShowing()) return;
+                dialog.setMessage(readLog());
+                handler.postDelayed(this, 1000);
+            }
+        }, 1000);
+    }
+    private void shareLog() {
+        try {
+            android.content.ContentValues values = new android.content.ContentValues();
+            values.put("_display_name", "qemulator-log-" + System.currentTimeMillis() + ".zip");
+            values.put("mime_type", "application/zip");
+            android.net.Uri uri = getContentResolver().insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+            try (java.util.zip.ZipOutputStream zip = new java.util.zip.ZipOutputStream(getContentResolver().openOutputStream(uri))) {
+                zip.putNextEntry(new java.util.zip.ZipEntry("qemu.log"));
+                java.nio.file.Files.copy(new File(getFilesDir(), "qemu.log").toPath(), zip);
+            }
+            android.content.Intent send = new android.content.Intent(android.content.Intent.ACTION_SEND).setType("application/zip")
+                    .putExtra(android.content.Intent.EXTRA_STREAM, uri).addFlags(1);
+            startActivity(android.content.Intent.createChooser(send, "Share log"));
+        } catch (Exception e) { log("share: " + e); }
     }
     @Override
     public void onWindowFocusChanged(boolean focus) {

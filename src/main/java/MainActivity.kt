@@ -39,19 +39,44 @@ import kotlin.math.roundToInt
 import org.json.JSONArray
 import org.json.JSONObject
 
-val defaults = mapOf("name" to "", "folder" to "", "display" to "SDL", "machine" to "pc", "cpu" to "qemu64", "mttcg" to "1", "affinity" to "", "ram" to "1024",
+val defaults = mapOf("name" to "", "folder" to "", "display" to "SDL", "machine" to "pc", "cpu" to "qemu64", "mttcg" to "1", "disk" to "ide", "cache" to "writeback", "tb" to "256", "split" to "0", "hpet" to "1", "acpi" to "1", "avx" to "off", "fdb" to "", "kernel" to "", "initrd" to "", "append" to "", "fwd" to "", "virtio" to "0", "prio" to "0", "aaudio" to "1", "affinity" to "", "ram" to "1024",
     "vga" to "std", "sound" to "none", "net" to "user", "boot" to "d", "hda" to "", "hdb" to "", "cdrom" to "", "fda" to "", "extra" to "")
 
 fun hostCores(v: Map<String, String>) = v["affinity"].orEmpty().split(",").mapNotNull { it.toIntOrNull() }
 fun mask(v: Map<String, String>) = hostCores(v).fold(0L) { m, c -> m or (1L shl c) }.toString(16)
 object Nav { var folder = "" }
 
-fun args(v: Map<String, String>): List<String> {
+fun args(v: Map<String, String>, sdl: Boolean): List<String> {
     fun g(k: String) = v[k].orEmpty()
-    val a = mutableListOf("-M", g("machine"), "-cpu", g("cpu"), "-smp", hostCores(v).ifEmpty { listOf(0, 1) }.size.toString(), "-accel", "tcg,thread=${if (g("mttcg") == "1") "multi" else "single"},tb-size=256", "-m", g("ram"), "-vga", g("vga"), "-boot", g("boot"))
-    for (d in listOf("hda", "hdb", "cdrom", "fda")) if (g(d).isNotBlank()) a += listOf("-$d", g(d))
-    a += if (g("net") == "none") listOf("-nic", "none") else listOf("-nic", "user,model=${g("net").replace("user", "e1000")}")
-    if (g("sound") != "none") a += listOf("-audiodev", "none,id=a0", "-device", "${g("sound")},audiodev=a0")
+    fun esc(k: String) = g(k).replace(",", ",,")
+    fun on(k: String) = if (g(k) == "1") "on" else "off"
+    val avx = mapOf("AVX" to ",+xsave,+avx", "AVX2" to ",+xsave,+avx,+avx2")[g("avx")].orEmpty()
+    val a = mutableListOf("-M", "${g("machine")},hpet=${on("hpet")},acpi=${on("acpi")}", "-cpu", g("cpu") + avx,
+        "-smp", hostCores(v).ifEmpty { listOf(0, 1) }.size.toString(), "-m", g("ram"), "-vga", g("vga"), "-boot", g("boot"),
+        "-accel", "tcg,thread=${if (g("mttcg") == "1") "multi" else "single"},tb-size=${g("tb")},split-wx=${on("split")}")
+    if (g("disk") == "scsi") a += listOf("-device", "lsi53c895a")
+    listOf("hda", "hdb").forEachIndexed { i, k ->
+        if (g(k).isEmpty()) return@forEachIndexed
+        val base = "file=${esc(k)},cache=${g("cache")}"
+        a += if (g("disk") == "scsi") listOf("-drive", "$base,if=none,id=$k", "-device", "scsi-hd,drive=$k")
+            else listOf("-drive", "$base,if=${g("disk")},index=$i,media=disk")
+    }
+    if (g("cdrom").isNotEmpty()) a += listOf("-drive", "file=${esc("cdrom")},if=ide,index=2,media=cdrom")
+    listOf("fda", "fdb").forEachIndexed { i, k -> if (g(k).isNotEmpty()) a += listOf("-drive", "file=${esc(k)},if=floppy,index=$i,format=raw") }
+    if (g("kernel").isNotEmpty()) {
+        a += listOf("-kernel", g("kernel"))
+        if (g("initrd").isNotEmpty()) a += listOf("-initrd", g("initrd"))
+        if (g("append").isNotEmpty()) a += listOf("-append", g("append"))
+    }
+    val card = if (g("net") == "user") "e1000" else g("net")
+    val fwd = g("fwd").split(" ").filter { it.matches(Regex("\\d+:\\d+")) }.joinToString("") { ",hostfwd=tcp:127.0.0.1:${it.substringBefore(':')}-:${it.substringAfter(':')}" }
+    a += listOf("-nic", if (card == "none") "none" else "user,model=$card$fwd")
+    if (g("virtio") == "1") a += listOf("-device", "virtio-rng-pci", "-device", "virtio-balloon-pci")
+    if (g("sound") != "none") {
+        a += listOf("-audiodev", "${if (sdl) "sdl" else "none"},id=a0")
+        a += if (g("sound") == "intel-hda") listOf("-device", "intel-hda", "-device", "hda-duplex,audiodev=a0")
+            else listOf("-device", "${g("sound")},audiodev=a0")
+    }
     a += g("extra").split(" ").filter { it.isNotBlank() }
     return a
 }
@@ -116,11 +141,12 @@ fun App(page: String, index: Int) {
     fun start(vm: Map<String, String>) {
         runCatching {
             copyAssets(ctx, "pc-bios")
-            val a = args(vm) + listOf("-L", File(ctx.filesDir, "pc-bios").path)
+            val a = args(vm, vm["display"] == "SDL") + listOf("-L", File(ctx.filesDir, "pc-bios").path)
             val pinned = hostCores(vm).isNotEmpty()
             if (vm["display"] == "SDL") {
                 val i = Intent(ctx, QemuSdlActivity::class.java).putExtra("args", (a + listOf("-display", "sdl")).toTypedArray())
                 if (pinned) i.putExtra("mask", mask(vm))
+                i.putExtra("prio", vm["prio"] == "1").putExtra("aaudio", vm["aaudio"] == "1")
                 ctx.startActivity(i)
             } else {
                 Vnc.process?.destroy()
@@ -145,7 +171,7 @@ fun App(page: String, index: Int) {
                         "about" -> stringResource(R.string.about)
                         "edit" -> vms.getOrNull(index)?.get("name").orEmpty().ifEmpty { stringResource(R.string.new_vm) }
                         else -> folder.ifEmpty { "QEmulator" }
-                    }, fontWeight = FontWeight.Black, maxLines = 1)
+                    }, fontWeight = FontWeight.Medium, maxLines = 1)
                 },
                 navigationIcon = {
                     if (page != "home" || folder != "") IconButton({ if (page == "home") openFolder("") else activity.finish() }) {
@@ -163,6 +189,7 @@ fun App(page: String, index: Int) {
                         FilledIconButton({ start(vms[index]) }, shapes = IconButtonDefaults.shapes()) { Icon(Icons.Rounded.PlayArrow, null) }
                     }
                 },
+                expandedHeight = 128.dp,
                 scrollBehavior = scroll
             )
         },
@@ -262,7 +289,7 @@ fun Editor(vm: Map<String, String>, folders: List<String>, set: (String, String)
     Section(R.string.system)
     Picker(stringResource(R.string.arch), "x86_64", "x86_64") {}
     Picker(stringResource(R.string.machine), vm["machine"]!!, "pc q35") { set("machine", it) }
-    Picker("CPU", vm["cpu"]!!, "qemu64 qemu32 max Nehalem pentium3 486") { set("cpu", it) }
+    Picker("CPU", vm["cpu"]!!, "qemu64 qemu32 max 486 pentium pentium2 pentium3 athlon phenom coreduo core2duo Conroe Penryn Nehalem Westmere SandyBridge IvyBridge Haswell Broadwell Skylake-Client EPYC") { set("cpu", it) }
     Text("CPU Affinity")
     val pinned = hostCores(vm)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -278,13 +305,13 @@ fun Editor(vm: Map<String, String>, folders: List<String>, set: (String, String)
     Slider(ram.toFloat(), { set("ram", ((it / 128).roundToInt() * 128).toString()) }, valueRange = 128f..4096f, steps = 30)
     Section(R.string.hardware)
     Picker("VGA", vm["vga"]!!, "std cirrus vmware virtio") { set("vga", it) }
-    Picker(stringResource(R.string.sound), vm["sound"]!!, "none AC97 sb16 ES1370") { set("sound", it) }
-    Picker(stringResource(R.string.net), vm["net"]!!, "user rtl8139 virtio-net-pci none") { set("net", it) }
+    Picker(stringResource(R.string.sound), vm["sound"]!!, "none AC97 intel-hda sb16 ES1370") { set("sound", it) }
+    Picker(stringResource(R.string.net), vm["net"]!!, "e1000 e1000e rtl8139 virtio-net-pci ne2k_pci pcnet i82551 vmxnet3 igb none") { set("net", it) }
     Section(R.string.storage)
     if (busy) { Text(stringResource(R.string.copying)); LinearProgressIndicator(Modifier.fillMaxWidth()) }
     if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
     Picker(stringResource(R.string.boot), vm["boot"]!!, "c d a") { set("boot", it) }
-    for ((key, label) in listOf("hda" to "Hard disk A", "hdb" to "Hard disk B", "cdrom" to "CD-ROM", "fda" to "Floppy")) {
+    for ((key, label) in listOf("hda" to "Hard disk A", "hdb" to "Hard disk B", "cdrom" to "CD-ROM", "fda" to "Floppy A", "fdb" to "Floppy B", "kernel" to "Kernel", "initrd" to "Initrd")) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(label, style = MaterialTheme.typography.titleMedium)
@@ -294,6 +321,25 @@ fun Editor(vm: Map<String, String>, folders: List<String>, set: (String, String)
             TextButton({ set(key, "") }) { Text(stringResource(R.string.eject)) }
         }
     }
+    OutlinedTextField(vm["append"]!!, { set("append", it) }, Modifier.fillMaxWidth(), label = { Text("Append (kernel cmdline)") })
+    Picker("Disk driver", vm["disk"]!!, "ide scsi virtio") { set("disk", it) }
+    Picker("Disk cache", vm["cache"]!!, "writeback writethrough unsafe") { set("cache", it) }
+    OutlinedTextField(vm["fwd"]!!, { set("fwd", it) }, Modifier.fillMaxWidth(), label = { Text("Port forward (8080:80 2222:22)") })
+    HorizontalDivider()
+    Text("Performance", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary)
+    Picker("AVX", vm["avx"]!!, "off AVX AVX2") { set("avx", it) }
+    Picker("JIT cache (MB)", vm["tb"]!!, "32 64 128 256 512 1024") { set("tb", it) }
+    for ((key, label) in listOf("prio" to "High priority (big cores)", "split" to "Write XOR Execute (split-wx)",
+            "hpet" to "HPET", "acpi" to "ACPI", "virtio" to "VirtIO RNG + Balloon", "aaudio" to "AAudio (SDL)")) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(vm[key] == "1", { set(key, if (it) "1" else "0") })
+            Text(label)
+        }
+    }
+    FilledTonalButton({
+        listOf("machine" to "q35", "cpu" to "max", "ram" to "2048", "vga" to "std", "net" to "virtio-net-pci", "sound" to "AC97",
+            "mttcg" to "1", "tb" to "512").forEach { set(it.first, it.second) }
+    }, Modifier.fillMaxWidth()) { Text("Preset Android-x86") }
     OutlinedTextField(vm["extra"]!!, { set("extra", it) }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.extra)) })
 }
 
@@ -305,7 +351,7 @@ fun About() {
     Section(R.string.features)
     Text(stringResource(R.string.feat))
     Section(R.string.versions)
-    Text("QEmulator 0.2\nQEMU 11.2.0 (SDL), Termux build (VNC)\nSDL 2.30.11")
+    Text("QEmulator 0.5\nQEMU 11.2.0 (SDL), Termux build (VNC)\nSDL 2.30.11")
     Section(R.string.license)
     Text("GPL-2.0 (QEMU) · zlib (SDL2)")
     HorizontalDivider()
