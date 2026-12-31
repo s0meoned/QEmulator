@@ -20,6 +20,8 @@ jobs:
           strip = '$T/llvm-strip'
           ranlib = '$T/llvm-ranlib'
           pkg-config = 'pkg-config'
+          [properties]
+          pkg_config_libdir = '$P/lib/pkgconfig'
           [built-in options]
           c_args = ['-fPIC']
           [host_machine]
