@@ -28,6 +28,11 @@ public class QemuSdlActivity extends org.libsdl.app.SDLActivity {
             Os.dup2(fd, 2);
             Os.setenv("SDL_AUDIODRIVER", getIntent().getBooleanExtra("aaudio", true) ? "aaudio" : "openslES", true);
             log(android.os.Build.MODEL + " Android " + android.os.Build.VERSION.RELEASE);
+            new ProcessBuilder("logcat", "-T", "1", "--pid=" + android.os.Process.myPid(), "*:I")
+                    .redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.appendTo(file)).start();
+            if (android.os.Build.VERSION.SDK_INT >= 30)
+                for (android.app.ApplicationExitInfo x : getSystemService(android.app.ActivityManager.class).getHistoricalProcessExitReasons(null, 0, 4))
+                    log("exit lama: " + x.getProcessName() + " reason=" + x.getReason() + " status=" + x.getStatus() + " " + x.getDescription());
             log("qemu " + String.join(" ", getIntent().getStringArrayExtra("args")));
         } catch (Exception e) {
             android.util.Log.e("QEmulator", "setup", e);
