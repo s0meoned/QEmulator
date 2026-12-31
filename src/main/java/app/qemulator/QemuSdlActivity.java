@@ -22,7 +22,7 @@ public class QemuSdlActivity extends org.libsdl.app.SDLActivity {
         try {
             Os.setenv("TMPDIR", getCacheDir().getPath(), true);
             File file = new File(getFilesDir(), "qemu.log");
-            file.delete();
+            if (file.length() > 200000) file.delete();
             java.io.FileDescriptor fd = new FileOutputStream(file, true).getFD();
             Os.dup2(fd, 1);
             Os.dup2(fd, 2);
