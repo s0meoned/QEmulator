@@ -9,7 +9,7 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-        <activity android:name=".SdlTestActivity" android:process=":sdl"
+        <activity android:name=".QemuSdlActivity" android:process=":sdl"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|uiMode" />
     </application>
 </manifest>

@@ -109,7 +109,12 @@ fun App() {
     }
     fun start() {
         if (busy || process?.isAlive == true) return
-        if (vm["display"] == "SDL") { ctx.startActivity(Intent(ctx, SdlTestActivity::class.java)); return }
+        if (vm["display"] == "SDL") { copyAssets(ctx, "pc-bios")
+            val a = args(vm).toMutableList()
+            val i = a.indexOf("-vnc")
+            a.removeAt(i); a.removeAt(i)
+            a += listOf("-L", File(ctx.filesDir, "pc-bios").path, "-display", "sdl", "-usb", "-device", "usb-tablet")
+            ctx.startActivity(Intent(ctx, QemuSdlActivity::class.java).putExtra("args", a.toTypedArray())); return }
         val dir = ctx.applicationInfo.nativeLibraryDir
         val bin = File(dir, "libqemu-system-x86_64.so")
         if (!bin.exists()) { status = ctx.getString(R.string.no_engine); return }

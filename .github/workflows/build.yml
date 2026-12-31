@@ -1,5 +1,8 @@
 name: Build APK
 on: [push, workflow_dispatch]
+permissions:
+  contents: read
+  actions: read
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -16,6 +19,13 @@ jobs:
           curl -fsSL https://github.com/libsdl-org/SDL/releases/download/release-2.30.11/SDL2-2.30.11.tar.gz | tar xz
           mv SDL2-2.30.11 cpp/SDL2
           cp -r cpp/SDL2/android-project/app/src/main/java/org src/main/java/
+      - name: Ambil libqemu.so
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ID=$(gh run list -w qemu.yml -s success -L 1 --json databaseId -q '.[0].databaseId')
+          gh run download $ID -n qemu-arm64 -D src/main/jniLibs/arm64-v8a
+          test -f src/main/jniLibs/arm64-v8a/libqemu.so
       - run: gradle assembleDebug
       - uses: actions/upload-artifact@v4
         with: { name: QEmulator-apk, path: build/outputs/apk/debug/*.apk }
