@@ -12,6 +12,26 @@ jobs:
         run: |
           T=$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin
           P=$PWD/prefix
+          # header pengganti AOSP yang gak ada di NDK
+          mkdir -p shim/log shim/cutils
+          cat > shim/log/log.h <<'H'
+          #pragma once
+          #include <android/log.h>
+          #define LOG_PRI(prio, tag, ...) __android_log_print(prio, tag, __VA_ARGS__)
+          H
+          cat > shim/cutils/properties.h <<'H'
+          #pragma once
+          #include <string.h>
+          #include <sys/system_properties.h>
+          #define PROPERTY_VALUE_MAX PROP_VALUE_MAX
+          static inline int property_get(const char *key, char *value, const char *def) {
+            int len = __system_property_get(key, value);
+            if (len > 0) return len;
+            value[0] = '\0';
+            if (def) strncat(value, def, PROP_VALUE_MAX - 1);
+            return (int)strlen(value);
+          }
+          H
           cat > cross.ini <<EOF
           [binaries]
           c = '$T/aarch64-linux-android30-clang'
@@ -22,7 +42,8 @@ jobs:
           [properties]
           pkg_config_libdir = '$P/lib/pkgconfig'
           [built-in options]
-          c_args = ['-fPIC']
+          c_args = ['-fPIC', '-I$PWD/shim']
+          c_link_args = ['-llog']
           [host_machine]
           system = 'android'
           cpu_family = 'aarch64'
